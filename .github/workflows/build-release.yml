@@ -36,8 +36,10 @@ jobs:
         run: |
           BASE=$(arduino-cli board listall --format json | jq -r --arg n "$BOARD_LABEL" '.boards[] | select(.name==$n) | .fqbn' | head -1)
           if [ -z "$BASE" ]; then echo "Board '$BOARD_LABEL' not found. Boards with CYD or 2432:"; arduino-cli board listall | grep -i -E "cyd|2432"; exit 1; fi
-          VAL=$(arduino-cli board details -b "$BASE" --list-all --format json | jq -r --arg l "$PARTITION_LABEL" '.config_options[] | select(.option_label|test("Partition")) | .values[] | select(.value_label==$l) | .value' | head -1)
-          if [ -z "$VAL" ]; then echo "Partition scheme '$PARTITION_LABEL' not found. Available:"; arduino-cli board details -b "$BASE" --list-all --format json | jq -r '.config_options[] | select(.option_label|test("Partition")) | .values[].value_label'; exit 1; fi
+          echo "Board id: $BASE"
+          arduino-cli board details -b "$BASE" --format json > details.json
+          VAL=$(jq -r --arg l "$PARTITION_LABEL" '.config_options[] | select(.option_label|test("Partition")) | .values[] | select(.value_label==$l) | .value' details.json | head -1)
+          if [ -z "$VAL" ]; then echo "Partition scheme '$PARTITION_LABEL' not found. Available:"; jq -r '.config_options[] | select(.option_label|test("Partition")) | .values[].value_label' details.json; exit 1; fi
           echo "FQBN=$BASE:PartitionScheme=$VAL" >> "$GITHUB_ENV"
           echo "Using $BASE:PartitionScheme=$VAL"
 
