@@ -1,0 +1,93 @@
+name: Build and release firmware
+
+# Push a tag like v1.5 to build and publish a release.
+# "Run workflow" (manual) builds only and saves firmware.bin as a download, with no release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ESP32_CORE: "3.3.13"
+  # Must match the Arduino IDE settings used for the existing clocks.
+  BOARD_LABEL: "ESP32-2432S028R CYD"
+  PARTITION_LABEL: "OTA no FS (2MB APP with OTA)"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 tools and libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@${ESP32_CORE}
+          arduino-cli lib install "TFT_eSPI@2.5.43" "XPT2046_Touchscreen@1.4.0" "ArduinoJson@7.4.2"
+
+      - name: Find the board and partition scheme by name
+        run: |
+          BASE=$(arduino-cli board listall --format json | jq -r --arg n "$BOARD_LABEL" '.boards[] | select(.name==$n) | .fqbn' | head -1)
+          if [ -z "$BASE" ]; then echo "Board '$BOARD_LABEL' not found. Boards with CYD or 2432:"; arduino-cli board listall | grep -i -E "cyd|2432"; exit 1; fi
+          VAL=$(arduino-cli board details -b "$BASE" --list-all --format json | jq -r --arg l "$PARTITION_LABEL" '.config_options[] | select(.option_label|test("Partition")) | .values[] | select(.value_label==$l) | .value' | head -1)
+          if [ -z "$VAL" ]; then echo "Partition scheme '$PARTITION_LABEL' not found. Available:"; arduino-cli board details -b "$BASE" --list-all --format json | jq -r '.config_options[] | select(.option_label|test("Partition")) | .values[].value_label'; exit 1; fi
+          echo "FQBN=$BASE:PartitionScheme=$VAL" >> "$GITHUB_ENV"
+          echo "Using $BASE:PartitionScheme=$VAL"
+
+      - name: Use the clock's display settings
+        run: cp tft/User_Setup.h "$HOME/Arduino/libraries/TFT_eSPI/User_Setup.h"
+
+      - name: Read version from the sketch
+        id: ver
+        run: |
+          BUILD=$(grep -m1 '^#define FW_BUILD' clock_dashboard/clock_dashboard.ino | grep -o '[0-9]\+')
+          NAME=$(grep -m1 '^#define FW_VERSION' clock_dashboard/clock_dashboard.ino | sed 's/.*"\(.*\)".*/\1/')
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Sketch says build $BUILD, version $NAME"
+
+      - name: Check the build number went up
+        run: |
+          PREV=$(curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/version.txt | head -1 | tr -d '\r' || echo 0)
+          echo "Latest release build: ${PREV:-0}; this build: ${{ steps.ver.outputs.build }}"
+          if [ "${{ steps.ver.outputs.build }}" -le "${PREV:-0}" ]; then
+            echo "FW_BUILD must be higher than the published build, or clocks will not update." ; exit 1
+          fi
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --output-dir out clock_dashboard
+          cp out/clock_dashboard.ino.bin firmware.bin
+          ls -l firmware.bin
+
+      - name: Write version.txt
+        run: |
+          MD5=$(md5sum firmware.bin | cut -d' ' -f1)
+          NOTE=$(head -1 release_note.txt | tr -d '\r' | cut -c1-45)
+          printf '%s\n%s\n%s\n%s\n' "${{ steps.ver.outputs.build }}" "${{ steps.ver.outputs.name }}" "$MD5" "$NOTE" > version.txt
+          cat version.txt
+
+      - name: Save files from a manual run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            firmware.bin
+            version.txt
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" firmware.bin version.txt \
+            --title "theBox ${{ steps.ver.outputs.name }}" \
+            --notes-file release_note.txt --latest
