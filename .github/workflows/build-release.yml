@@ -53,7 +53,8 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "Sketch says build $BUILD, version $NAME"
 
-      - name: Check the build number went up
+      - name: Check the build number went up (release runs only)
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           PREV=$(curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/version.txt | head -1 | tr -d '\r' || echo 0)
           echo "Latest release build: ${PREV:-0}; this build: ${{ steps.ver.outputs.build }}"
